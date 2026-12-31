@@ -1,0 +1,111 @@
+diff --git a/crates/app/src/explorer/backdrop.rs b/crates/app/src/explorer/backdrop.rs
+index ca8e5d5..c73320e 100644
+--- a/crates/app/src/explorer/backdrop.rs
++++ b/crates/app/src/explorer/backdrop.rs
+@@ -12,7 +12,10 @@
+ use std::path::PathBuf;
+ use std::sync::Arc;
+ 
+-use gpui::{App, Global, IntoElement, RenderImage, Styled as _, Window, div, prelude::*};
++use gpui::{
++    App, Bounds, Corners, Global, IntoElement, ObjectFit, Pixels, RenderImage, Styled as _, Window,
++    canvas, div, point, prelude::*, size,
++};
+ 
+ use crate::theme;
+ 
+@@ -59,7 +62,14 @@ struct BackdropHeld(Source);
+ impl Global for BackdropHeld {}
+ 
+ /// Background image covering the list paper, drawn underneath. `None` if unset.
+-pub(super) fn layer(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
++///
++/// With `across` (split view), the image covers from its left edge to its right one instead, both
++/// in the window, and each paper shows the part under it: one image seen through both sides.
++pub(super) fn layer(
++    across: Option<(Pixels, Pixels)>,
++    window: &mut Window,
++    cx: &mut App,
++) -> Option<impl IntoElement + use<>> {
+     let Some((path, opacity)) = theme::backdrop() else {
+         release(cx);
+         return None;
+@@ -74,14 +84,35 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> Option<impl IntoElemen
+             .rounded(theme::r_paper())
+             .overflow_hidden()
+             .opacity(opacity)
+-            .children(image.map(|image| {
+-                gpui::img(image)
+-                    .size_full()
+-                    .object_fit(gpui::ObjectFit::Cover)
+-            })),
++            .children(
++                image
++                    .filter(|image| image.frame_count() > 0)
++                    .map(|image| picture(image, across)),
++            ),
+     )
+ }
+ 
++/// `image` over this element, cropped to cover it (or, with `across`, that span at its height).
++fn picture(image: Arc<RenderImage>, across: Option<(Pixels, Pixels)>) -> impl IntoElement {
++    canvas(
++        |_, _, _| {},
++        move |paper, (), window, _| {
++            let area = across.map_or(paper, |(left, right)| {
++                Bounds::new(
++                    point(left, paper.top()),
++                    size(right - left, paper.size.height),
++                )
++            });
++            let place = ObjectFit::Cover.get_bounds(area, image.size(0));
++            if let Err(err) = window.paint_image(paper, place, Corners::default(), image, 0, false)
++            {
++                log::debug!("the background image not drawn: {err}");
++            }
++        },
++    )
++    .size_full()
++}
++
+ /// The picture at `path`, once it is decoded, large enough for `window`.
+ fn image(path: PathBuf, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+     let held = cx.try_global::<BackdropHeld>().map(|held| held.0.clone());
+@@ -157,7 +188,7 @@ mod tests {
+             window: &mut Window,
+             cx: &mut gpui::Context<Self>,
+         ) -> impl IntoElement {
+-            div().size_full().children(layer(window, cx))
++            div().size_full().children(layer(None, window, cx))
+         }
+     }
+ 
+diff --git a/crates/app/src/explorer/view.rs b/crates/app/src/explorer/view.rs
+index efa9b36..1ad4fd9 100644
+--- a/crates/app/src/explorer/view.rs
++++ b/crates/app/src/explorer/view.rs
+@@ -352,7 +352,7 @@ impl Render for Explorer {
+                     .rounded(theme::r_paper())
+                     .bg(theme::paper())
+                     .shadow(theme::elev_2())
+-                    .children(super::backdrop::layer(window, cx))
++                    .children(super::backdrop::layer(self.split_span(window), window, cx))
+                     // Split view: the active side's paper is faintly tinted too, under its rows,
+                     // beside its accent edge (D779).
+                     .children((self.pane.split && self.pane.active).then(active_tint))
+@@ -485,6 +485,15 @@ impl Explorer {
+         }
+     }
+ 
++    /// Split view: where the left paper starts and the right one ends, in the window (the shared
++    /// preview is past that). Both sides fit the background image to this, so it reads as one.
++    fn split_span(&self, window: &Window) -> Option<(Pixels, Pixels)> {
++        self.pane.split.then(|| {
++            let end = window.viewport_size().width - layout::paper_margin() - self.pane.reserve;
++            (theme::sidebar_width(), end)
++        })
++    }
++
+     /// Tests: the paper's box and the top bar's width at the last render.
+     #[cfg(test)]
+     pub(crate) const fn widths_for_test(&self) -> (Pixels, Pixels) {

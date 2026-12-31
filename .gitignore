@@ -1,2 +1,5 @@
-temp/
-target/
+/target
+/temp
+*.pdb
+/dist
+/dist-fast
